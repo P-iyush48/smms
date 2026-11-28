@@ -1,11 +1,15 @@
 // App.jsx
-// The root component. It only hands off to the route manager.
-// As the app grows, global providers (such as auth) will wrap around here.
+// The root component. Global providers wrap the routes here.
 
+import { AuthProvider } from './context/AuthContext';
 import AppRoutes from './routes/AppRoutes';
 
 function App() {
-  return <AppRoutes />;
+  return (
+    <AuthProvider>
+      <AppRoutes />
+    </AuthProvider>
+  );
 }
 
 export default App;
