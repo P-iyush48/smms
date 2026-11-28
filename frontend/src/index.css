@@ -3,6 +3,7 @@
    The first line loads Tailwind CSS. */
 
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 /* Brand colors from the design direction (dark navy, charcoal, emerald).
    You can use these as classes like bg-brand-navy or text-brand-emerald. */
