@@ -1,0 +1,15 @@
+# Dependencies (reinstalled with npm install)
+node_modules/
+
+# Secret settings. Never upload these to GitHub.
+.env
+.env.local
+.env.*.local
+
+# Build output
+dist/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/

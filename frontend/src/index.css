@@ -1,0 +1,19 @@
+/* index.css
+   Global styles for the whole app.
+   The first line loads Tailwind CSS. */
+
+@import "tailwindcss";
+
+/* Brand colors from the design direction (dark navy, charcoal, emerald).
+   You can use these as classes like bg-brand-navy or text-brand-emerald. */
+@theme {
+  --color-brand-navy: #0b1220;
+  --color-brand-charcoal: #1a1f2b;
+  --color-brand-emerald: #10b981;
+}
+
+/* Base styles applied to the whole page */
+body {
+  @apply bg-brand-navy text-slate-100 antialiased;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
