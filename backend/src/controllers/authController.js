@@ -1,21 +1,43 @@
 // authController.js
-// Business logic for registration and email verification.
+// Business logic for registration, email verification, login, and password reset.
 
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const AppError = require('../utils/AppError');
 const asyncHandler = require('../utils/asyncHandler');
 const { sendSuccess } = require('../utils/apiResponse');
 const { generateSixDigitOtp, hashValue } = require('../utils/security');
-const { sendOtpEmail } = require('../servies/emailService');
-const { validateRegisterInput, validateOtpInput } = require('../validators/authValidator');
+const { sendOtpEmail, sendPasswordResetEmail } = require('../servies/emailService');
+const {
+  validateRegisterInput,
+  validateOtpInput,
+  validateLoginInput,
+  validateForgotInput,
+  validateResetInput,
+} = require('../validators/authValidator');
 const env = require('../config/env');
 
 const OTP_MAX_ATTEMPTS = 5;
+const RESET_TOKEN_MINUTES = 15;
 
-// Creates a new code, saves its fingerprint, and emails the code.
-// We use updateOne instead of save() so that fields not loaded
-// from the database (such as passwordHash) are not touched.
+// Safe user data for API responses. Never includes passwordHash or codes.
+const toPublicUser = (user) => ({
+  id: user._id,
+  fullName: user.fullName,
+  email: user.email,
+  phone: user.phone,
+  role: user.role,
+  isVerified: user.isVerified,
+});
+
+// Creates a signed login token. The token contains the user id, not the password.
+const signToken = (user, expiresIn) => {
+  return jwt.sign({ id: user._id.toString() }, env.JWT_SECRET, { expiresIn });
+};
+
+// Creates a new OTP, saves only its hash, and emails the code.
 const issueOtp = async (userId, email, fullName) => {
   const otpCode = generateSixDigitOtp();
   const expiresAt = new Date(Date.now() + env.OTP_EXPIRES_MINUTES * 60 * 1000);
@@ -48,7 +70,7 @@ const register = asyncHandler(async (req, res) => {
 
   const passwordHash = await bcrypt.hash(data.password, 10);
 
-  // SECURITY: we never read "role" from req.body.
+  // SECURITY: "role" is never read from req.body.
   // Public registration always creates an employee.
   const user = await User.create({
     fullName: data.fullName,
@@ -62,7 +84,6 @@ const register = asyncHandler(async (req, res) => {
     await issueOtp(user._id, user.email, user.fullName);
   } catch (emailError) {
     console.error('Failed to send OTP email:', emailError.message);
-    // The account is saved, so the user can request a new code later.
     throw new AppError(
       'Account created, but the verification email could not be sent. Please use "Resend code".',
       502
@@ -84,12 +105,10 @@ const verifyOtp = asyncHandler(async (req, res) => {
     throw new AppError('Please check the code and try again.', 400, errors);
   }
 
-  // The OTP fields are hidden by default, so we ask for them explicitly.
   const user = await User.findOne({ email: data.email }).select(
     '+otpHash +otpExpiresAt +otpAttempts'
   );
 
-  // Same message for "no account" and "wrong code" so attackers learn nothing.
   if (!user) {
     throw new AppError('Invalid email or code.', 400);
   }
@@ -111,7 +130,6 @@ const verifyOtp = asyncHandler(async (req, res) => {
     throw new AppError('Invalid email or code.', 400);
   }
 
-  // Code is correct: mark the account verified and remove the code.
   await User.updateOne(
     { _id: user._id },
     {
@@ -126,11 +144,9 @@ const verifyOtp = asyncHandler(async (req, res) => {
 // POST /api/auth/resend-otp
 const resendOtp = asyncHandler(async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
-
   const user = await User.findOne({ email });
 
-  // Only send a code to unverified accounts.
-  // The response is the same either way, so the endpoint cannot reveal which emails exist.
+  // Only unverified accounts get a new code. The response is the same either way.
   if (user && !user.isVerified) {
     await issueOtp(user._id, user.email, user.fullName);
   }
@@ -142,4 +158,107 @@ const resendOtp = asyncHandler(async (req, res) => {
   );
 });
 
-module.exports = { register, verifyOtp, resendOtp };
+// POST /api/auth/login
+const login = asyncHandler(async (req, res) => {
+  const { errors, data } = validateLoginInput(req.body);
+  if (errors.length > 0) {
+    throw new AppError('Please check your login details.', 400, errors);
+  }
+
+  // passwordHash is hidden by default, so we ask for it explicitly.
+  const user = await User.findOne({ email: data.email }).select('+passwordHash');
+
+  // Same message for a wrong email and a wrong password.
+  const passwordMatches = user
+    ? await bcrypt.compare(data.password, user.passwordHash)
+    : false;
+
+  if (!user || !passwordMatches) {
+    throw new AppError('Invalid email or password.', 401);
+  }
+
+  if (!user.isVerified) {
+    throw new AppError('Please verify your email before logging in.', 403);
+  }
+
+  // "Remember me" gives a longer-lasting login.
+  const expiresIn = data.rememberMe ? '30d' : env.JWT_EXPIRES_IN;
+  const token = signToken(user, expiresIn);
+
+  return sendSuccess(res, { token, user: toPublicUser(user) }, 'Login successful.');
+});
+
+// POST /api/auth/forgot-password
+const forgotPassword = asyncHandler(async (req, res) => {
+  const { errors, data } = validateForgotInput(req.body);
+  if (errors.length > 0) {
+    throw new AppError('Please enter a valid email address.', 400, errors);
+  }
+
+  const user = await User.findOne({ email: data.email, isVerified: true });
+
+  if (user) {
+    // The raw token goes in the email. Only its hash is stored in the database.
+    const resetToken = crypto.randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + RESET_TOKEN_MINUTES * 60 * 1000);
+
+    await User.updateOne(
+      { _id: user._id },
+      { $set: { resetTokenHash: hashValue(resetToken), resetTokenExpiresAt: expiresAt } }
+    );
+
+    const resetUrl = `${env.CLIENT_URL}/reset-password?token=${resetToken}`;
+
+    try {
+      await sendPasswordResetEmail(user.email, user.fullName, resetUrl);
+    } catch (emailError) {
+      console.error('Failed to send reset email:', emailError.message);
+    }
+  }
+
+  return sendSuccess(
+    res,
+    null,
+    'If an account exists for this email, a password reset link has been sent.'
+  );
+});
+
+// POST /api/auth/reset-password
+const resetPassword = asyncHandler(async (req, res) => {
+  const { errors, data } = validateResetInput(req.body);
+  if (errors.length > 0) {
+    throw new AppError('Please fix the highlighted fields.', 400, errors);
+  }
+
+  // Find the user whose stored hash matches this token and has not expired.
+  const user = await User.findOne({
+    resetTokenHash: hashValue(data.token),
+    resetTokenExpiresAt: { $gt: new Date() },
+  });
+
+  if (!user) {
+    throw new AppError('This reset link is invalid or has expired.', 400);
+  }
+
+  const passwordHash = await bcrypt.hash(data.password, 10);
+
+  // Removing the reset fields makes the link single-use.
+  await User.updateOne(
+    { _id: user._id },
+    {
+      $set: { passwordHash },
+      $unset: { resetTokenHash: 1, resetTokenExpiresAt: 1 },
+    }
+  );
+
+  return sendSuccess(res, null, 'Password reset successful. You can now log in.');
+});
+
+module.exports = {
+  register,
+  verifyOtp,
+  resendOtp,
+  login,
+  forgotPassword,
+  resetPassword,
+};

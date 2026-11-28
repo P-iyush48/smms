@@ -1,11 +1,10 @@
 // emailService.js
-// Sends emails using Nodemailer and the SMTP settings in .env.
-// In development, Mailtrap catches the emails so nothing reaches real inboxes.
+// The only file that knows how to send email.
+// Other code calls these functions without worrying about SMTP details.
 
 const nodemailer = require('nodemailer');
 const env = require('../config/env');
 
-// The transporter is the connection to the mail server.
 const transporter = nodemailer.createTransport({
   host: env.SMTP_HOST,
   port: env.SMTP_PORT,
@@ -28,4 +27,17 @@ const sendOtpEmail = async (toEmail, fullName, otpCode) => {
   });
 };
 
-module.exports = { sendOtpEmail };
+const sendPasswordResetEmail = async (toEmail, fullName, resetUrl) => {
+  await transporter.sendMail({
+    from: env.EMAIL_FROM,
+    to: toEmail,
+    subject: 'Reset your SMMS password',
+    text:
+      `Hello ${fullName},\n\n` +
+      `Click this link to choose a new password:\n${resetUrl}\n\n` +
+      `The link expires in 15 minutes. ` +
+      `If you did not request a reset, you can ignore this email.`,
+  });
+};
+
+module.exports = { sendOtpEmail, sendPasswordResetEmail };
